@@ -577,7 +577,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         JButton saveProfileBtn = createVintageButton("Save");
         saveProfileBtn.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
         saveProfileBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
-        saveProfileBtn.addActionListener(e -> saveHomeProfile());
+        saveProfileBtn.addActionListener(e -> confirmSaveProfile());
 
         JLabel devIpLbl = new JLabel("Device IP Address:");
         devIpLbl.setFont(new Font("SansSerif", Font.BOLD, 12));
@@ -1304,6 +1304,25 @@ public class StudyHiveUI extends JFrame implements HiveListener {
 
         lightbox.setContentPane(dimmedOverlay);
         lightbox.setVisible(true);
+    }
+
+    /**
+     * Asks the user to confirm before saving the profile from the Save button.
+     */
+    private void confirmSaveProfile() {
+        String typed = nicknameField.getText().trim();
+        if (typed.isEmpty()) {
+            Warn.show(this, "Profile", "Please enter a non-blank nickname.");
+            return;
+        }
+        Object[] options = {"Yes", "No"};
+        int choice = JOptionPane.showOptionDialog(this,
+                "Save this profile?\nNickname: " + typed, "Save Profile",
+                JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE,
+                StudyModels.createAvatarIcon(currentAvatar, 56), options, options[0]);
+        if (choice == 0) {
+            saveHomeProfile();
+        }
     }
 
     /**
