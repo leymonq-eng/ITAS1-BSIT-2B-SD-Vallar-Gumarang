@@ -11,15 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * TCP client for StudyHive that manages connection handshake, outgoing commands/entries,
- * and a background reader thread dispatching events to the UI listener.
- */
-public class StudyClient {
 
-    /**
-     * Callback interface implemented by StudyHiveUI to receive server events safely.
-     */
+public class StudyClient {
     public interface Listener {
         void onSessionSynced(long initialSessionElapsedSeconds);
         void onChatMessage(String sender, String avatar, String message, String timestamp);
@@ -42,9 +35,6 @@ public class StudyClient {
     private PrintWriter out;
     private volatile boolean connected = false;
 
-    /**
-     * Initializes a StudyClient with target server address, user profile, and event listener.
-     */
     public StudyClient(String host, int port, String nickname, String avatar, Listener listener) {
         this.host = host;
         this.port = port;
@@ -52,10 +42,7 @@ public class StudyClient {
         this.avatar = avatar;
         this.listener = listener;
     }
-
-    /**
-     * Connects to the server, completes the JOIN/WELCOME handshake, and starts the reader thread.
-     */
+    
     public void connect() throws IOException {
         socket = new Socket();
         socket.connect(new InetSocketAddress(host, port), 4000);
@@ -93,9 +80,6 @@ public class StudyClient {
         readerThread.start();
     }
 
-    /**
-     * Continuously reads incoming protocol lines from the socket until disconnected.
-     */
     private void readLoop() {
         try {
             String line;
@@ -114,9 +98,6 @@ public class StudyClient {
         }
     }
 
-    /**
-     * Parses a single incoming protocol frame and invokes the matching listener callback.
-     */
     private void dispatchFrame(String line) {
         String[] parts = line.split("\\|", -1);
         if (parts.length == 0) return;
