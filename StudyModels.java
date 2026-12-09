@@ -3,11 +3,14 @@ package com.mycompany.studyhive;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
-import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Image;
 import java.awt.RenderingHints;
+import java.awt.geom.Arc2D;
 import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -18,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Enumeration;
 import java.util.List;
@@ -146,7 +150,7 @@ public class StudyModels {
 
     /**
      * Builds a circular avatar icon from a custom uploaded image ("CUSTOM:<base64>"),
-     * a bundled animal image resource, or a warm vintage animal fallback badge.
+     * a bundled animal image resource, or a drawn animal face.
      */
     public static ImageIcon createAvatarIcon(String avatarSpec, int size) {
         BufferedImage canvas = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
@@ -169,27 +173,14 @@ public class StudyModels {
             Image scaled = cropped.getScaledInstance(size, size, Image.SCALE_SMOOTH);
             g2.drawImage(scaled, 0, 0, null);
         } else {
-            // [MODIFIABLE FALLBACK ANIMAL BADGE COLORS] Adjust colors if no image file is found.
-            String key = (avatarSpec == null || avatarSpec.isBlank()) ? "CAT" : avatarSpec.toUpperCase();
-            Color bg = switch (key) {
-                case "OWL" -> new Color(0x5C, 0x40, 0x28);
-                case "FOX" -> new Color(0x9C, 0x4F, 0x24);
-                case "BEAR" -> new Color(0x4E, 0x34, 0x22);
-                case "RABBIT" -> new Color(0x7A, 0x5C, 0x46);
-                case "DEER" -> new Color(0x87, 0x5A, 0x36);
-                default -> new Color(0x3B, 0x23, 0x14);
-            };
-            g2.setColor(bg);
-            g2.fill(circle);
-
-            g2.setColor(new Color(0xEC, 0xE0, 0xD1));
-            int fontSize = Math.max(9, size / 4);
-            g2.setFont(new Font("SansSerif", Font.BOLD, fontSize));
-            FontMetrics fm = g2.getFontMetrics();
-            String label = key.length() > 5 ? key.substring(0, 5) : key;
-            int tx = (size - fm.stringWidth(label)) / 2;
-            int ty = (size - fm.getHeight()) / 2 + fm.getAscent();
-            g2.drawString(label, tx, ty);
+            // [MODIFIABLE ANIMAL ART] Draws the animal face if no image file is found.
+            String key = (avatarSpec == null || avatarSpec.isBlank()
+                    || !Arrays.asList(ANIMAL_AVATARS).contains(avatarSpec.toUpperCase()))
+                    ? "CAT" : avatarSpec.toUpperCase();
+            Graphics2D art = (Graphics2D) g2.create();
+            art.scale(size / 100.0, size / 100.0);
+            drawAnimal(art, key);
+            art.dispose();
         }
 
         g2.setClip(null);
@@ -198,6 +189,47 @@ public class StudyModels {
         g2.draw(circle);
         g2.dispose();
         return new ImageIcon(canvas);
+    }
+
+    // ---------------------------------------------------------------------
+    // Animal avatar artwork, drawn on a 100 x 100 canvas
+    // ---------------------------------------------------------------------
+    private static final Color INK=new Color(0x3B2314), CREAM=new Color(0xFFF6E9), PINK=new Color(0xE8A39A);
+    private static void oval(Graphics2D g,Color c,double cx,double cy,double w,double h){g.setColor(c);g.fill(new Ellipse2D.Double(cx-w/2,cy-h/2,w,h));}
+    private static void tilted(Graphics2D g,Color c,double cx,double cy,double w,double h,double deg){Graphics2D t=(Graphics2D)g.create();t.rotate(Math.toRadians(deg),cx,cy);oval(t,c,cx,cy,w,h);t.dispose();}
+    private static void poly(Graphics2D g,Color c,double... p){Path2D s=new Path2D.Double();s.moveTo(p[0],p[1]);for(int i=2;i<p.length;i+=2)s.lineTo(p[i],p[i+1]);s.closePath();g.setColor(c);g.fill(s);g.setStroke(new BasicStroke(5,1,1));g.draw(s);}
+    private static void line(Graphics2D g,Color c,float w,double... p){g.setColor(c);g.setStroke(new BasicStroke(w,1,1));for(int i=0;i+3<p.length;i+=2)g.draw(new Line2D.Double(p[i],p[i+1],p[i+2],p[i+3]));}
+    private static void eyes(Graphics2D g,double y,double dx){for(int s=-1;s<=1;s+=2){oval(g,INK,50+s*dx,y,9,11);oval(g,Color.WHITE,52+s*dx,y-2.5,3.5,3.5);}}
+    private static void blush(Graphics2D g,double y,double dx){Color c=new Color(232,120,110,95);oval(g,c,50-dx,y,12,8);oval(g,c,50+dx,y,12,8);}
+    private static void mouth(Graphics2D g,double y){g.setColor(INK);g.setStroke(new BasicStroke(2.2f,1,1));g.draw(new Arc2D.Double(42,y-5,8,8,180,180,Arc2D.OPEN));g.draw(new Arc2D.Double(50,y-5,8,8,180,180,Arc2D.OPEN));}
+    private static void drawAnimal(Graphics2D g,String k){
+        switch(k){
+        case "OWL"->{oval(g,new Color(0xF2D9A6),50,50,100,100);Color b=new Color(0x8A5A36);
+            poly(g,b,22,40,23,16,42,28);poly(g,b,78,40,77,16,58,28);oval(g,b,50,59,66,70);oval(g,new Color(0xD9B48A),50,80,38,32);
+            for(int s=-1;s<=1;s+=2){oval(g,CREAM,50+s*15,47,31,31);oval(g,new Color(0xE9A23B),50+s*15,47,19,19);oval(g,INK,50+s*15,47,12,12);oval(g,Color.WHITE,52.5+s*15,44.5,4,4);}
+            poly(g,new Color(0xE08A2E),45,59,55,59,50,68);line(g,b,2.5f,43,77,46,80,50,77,54,80,57,77);}
+        case "FOX"->{oval(g,new Color(0xCFE0C8),50,50,100,100);Color o=new Color(0xD9702F);
+            poly(g,o,17,52,20,15,46,35);poly(g,o,83,52,80,15,54,35);poly(g,INK,23,32,23,22,33,30);poly(g,INK,77,32,77,22,67,30);
+            poly(g,o,17,52,32,33,68,33,83,52,66,74,50,84,34,74);poly(g,CREAM,19,54,38,57,50,68,62,57,81,54,66,74,50,83,34,74);
+            eyes(g,50,15);oval(g,INK,50,69,12,9);mouth(g,78);}
+        case "CAT"->{oval(g,new Color(0xF3C9BC),50,50,100,100);Color c=new Color(0x9C9189);
+            poly(g,c,20,50,22,18,45,33);poly(g,c,80,50,78,18,55,33);poly(g,PINK,26,35,26,26,36,33);poly(g,PINK,74,35,74,26,64,33);
+            oval(g,c,50,58,68,58);line(g,new Color(0x6F655F),3.5f,50,32,50,41);line(g,new Color(0x6F655F),3.5f,40,34,42,40);line(g,new Color(0x6F655F),3.5f,60,34,58,40);
+            oval(g,CREAM,50,70,32,23);eyes(g,55,15);blush(g,66,24);poly(g,PINK,47,64,53,64,50,67);mouth(g,72);
+            for(int s=-1;s<=1;s+=2){line(g,INK,1.4f,50+s*22,69,50+s*39,66);line(g,INK,1.4f,50+s*22,73,50+s*38,76);}}
+        case "BEAR"->{oval(g,new Color(0xE7C98F),50,50,100,100);Color b=new Color(0x7A4E30),m=new Color(0xE2BE98);
+            for(int s=-1;s<=1;s+=2){oval(g,b,50+s*26,32,27,27);oval(g,m,50+s*26,32,14,14);}
+            oval(g,b,50,57,66,62);oval(g,m,50,70,34,27);eyes(g,52,15);blush(g,64,24);oval(g,INK,50,64,13,9);line(g,INK,2.2f,50,68,50,73);mouth(g,76);}
+        case "RABBIT"->{oval(g,new Color(0xBFD3DE),50,50,100,100);Color r=new Color(0xF4ECE3);
+            for(int s=-1;s<=1;s+=2){tilted(g,r,50+s*15,30,20,52,s*10);tilted(g,PINK,50+s*15,30,9,37,s*10);}
+            oval(g,r,50,66,60,52);eyes(g,62,14);blush(g,72,21);poly(g,PINK,47,70,53,70,50,73);mouth(g,78);
+            g.setColor(Color.WHITE);g.fill(new RoundRectangle2D.Double(46.5,78,7,7,2,2));line(g,new Color(0xC9BDB2),1f,50,79,50,84);}
+        case "DEER"->{oval(g,new Color(0xC9D8B6),50,50,100,100);Color d=new Color(0xB77A47),h=new Color(0x5C3D27);
+            for(int s=-1;s<=1;s+=2){line(g,h,5f,50+s*12,37,50+s*18,23,50+s*17,10);line(g,h,4f,50+s*18,23,50+s*30,17);tilted(g,d,50+s*31,43,33,16,-s*22);tilted(g,PINK,50+s*32,43,20,8,-s*22);}
+            oval(g,d,50,60,50,60);oval(g,CREAM,50,75,29,24);oval(g,CREAM,43,41,6,6);oval(g,CREAM,52,37,5,5);oval(g,CREAM,58,43,4,4);
+            eyes(g,57,13);blush(g,67,19);oval(g,INK,50,71,13,9);mouth(g,80);}
+        default->{}
+        }
     }
 
     /**
