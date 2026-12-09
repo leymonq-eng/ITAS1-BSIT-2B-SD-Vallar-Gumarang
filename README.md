@@ -62,15 +62,15 @@ StudyClient #3 (Peer GUI)  <--- TCP Socket (Port 5000) --->  | per Client, Synch
 
 ## 4. Application Screenshots
 
-Live LAN session evidence captured across Host (`jade`) and Peer (`krisley`) connected on `192.168.43.36:5000`.
+Live LAN session evidence captured across Host (`Troll`) and Peers (`Jade and ley`) connected on `172.20.10.2:5000`.
 
-![StudyHive Lobby & Profile Setup](screenshots/01-lobby.png)
+![StudyHive Lobby & Profile Setup](StudyHive%20Lobby%20%26%20Profile%20Setup.png)
 
-*Figure 1: StudyHive Lobby & Profile Setup — Custom avatar/nickname profile ('ley'), detected Device IP (192.168.43.36), and Join/Create Session controls.*
+*Figure 1: StudyHive Lobby & Profile Setup — Custom avatar/nickname profile ('Troll'), detected Device IP (171.20.10.2), and Join/Create Session controls.*
 
-| ![Host Session View](screenshots/02-host-session.png) | ![Peer Session View](screenshots/03-peer-session.png) |
+| ![Host Session View](Host%20Session%20View.png) | ![Peer Session View](Peer%20Session%20View.png) |
 | :---: | :---: |
-| *Figure 2: Host Session View (jade) — Shows OPEN (red) Question transitioning to RESOLVED (green), yellow [NOTE] post, centered notices, and Host Session Time.* | *Figure 3: Peer Session View (krisley) — Synchronized Live Study Stream, filtered Q&A sidebar, Peer Session/Joined Timers, and Online Study Peers.* |
+| *Figure 2: Host Session View (Troll) — Shows OPEN (red) Question transitioning to RESOLVED (green), yellow [NOTE] post, centered notices, and Host Session Time.* | *Figure 3: Peer Session View (Jade) — Synchronized Live Study Stream, filtered Q&A sidebar, Peer Session/Joined Timers, and Online Study Peers.* |
 
 ## 5. Setup, Execution & Troubleshooting
 
@@ -79,7 +79,7 @@ Live LAN session evidence captured across Host (`jade`) and Peer (`krisley`) con
 ### Running the App
 
 1. **Start Host & Server:** Run `com.mycompany.studyhive.Main` → select an avatar (or upload via **+**), enter a unique nickname, click **Save** → click **Create a Session** to bind `ServerSocket` on Port 5000.
-2. **Connect Peers (3+ instances):** On peer computers on the same LAN/Wi-Fi, run `Main` → enter a unique nickname → enter Host IPv4 (e.g., `192.168.43.36`) and Port `5000` → click **Join Session**.
+2. **Connect Peers (3+ instances):** On peer computers on the same LAN/Wi-Fi, run `Main` → enter a unique nickname → enter Host IPv4 (e.g., `172.20.10.2`) and Port `5000` → click **Join Session**.
 
 ### Troubleshooting
 
@@ -102,11 +102,11 @@ Live LAN session evidence captured across Host (`jade`) and Peer (`krisley`) con
 
 ## 7. Pair Contribution Log & Attribution
 
-| Date | Member | Task Description | Commit Link |
+| Date | Member | Task Description
 | --- | --- | --- | --- |
-| 2026-11-18 | Jade Vincent S. Vallar | Built `StudyServer`, `StudyClient`, `StudyModels` wire protocol, timers, and Q&A/media sync. | [commit-hash-1] |
-| 2026-11-22 | Krisley Son U. Gumarang| Designed cream-brown vintage Swing UI, animal/custom avatars, Lightbox, and loading pop-ups. | [commit-hash-2] |
-| 2026-11-27 | Both Members | Executed 3-client LAN test cases (TC-01 to TC-08), captured screenshots, and finalized README. | [commit-hash-3] |
+| 2026-11-18 | Jade Vincent S. Vallar | Built `StudyServer`, `StudyClient`, `StudyModels` wire protocol, timers, and Q&A/media sync.
+| 2026-11-22 | Krisley Son U. Gumarang| Designed cream-brown vintage Swing UI, animal/custom avatars, Lightbox, and loading pop-ups.
+| 2026-11-27 | Both Members | Executed 3-client LAN test cases (TC-01 to TC-08), captured screenshots, and finalized README.
 
 ### Citations & AI Disclosure
 
