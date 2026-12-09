@@ -10,8 +10,9 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
-import java.awt.Graphics;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.Graphics;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
@@ -22,17 +23,42 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.net.BindException;
+import java.net.ConnectException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import javax.imageio.ImageIO;
+import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.ButtonGroup;
@@ -59,6 +85,7 @@ import javax.swing.ListSelectionModel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import javax.swing.UIManager;
 import javax.swing.border.Border;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
@@ -77,7 +104,14 @@ import javax.swing.text.html.HTMLEditorKit;
  * and the Session workspace (Left search/filter/board, Center live stream with centered notices and
  * status colors, Right connection status with session/joined timers and activity log).
  */
-public class StudyHiveUI extends JFrame implements StudyClient.Listener {
+public class StudyHiveUI extends JFrame implements HiveListener {
+
+    /**
+     * Lets this file be run directly; startup is handled by Main below.
+     */
+    public static void main(String[] args) {
+        Main.main(args);
+    }
 
     // [MODIFIABLE UI COLOR CONSTANTS] Adjust colors to refine the vintage coffee-cream look.
     private static final Color BG_CREAM_BROWN = new Color(0xEC, 0xE0, 0xD1);
@@ -96,6 +130,11 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     private static final Color NOTE_GLOW_BG = new Color(0xF6, 0xE2, 0xB3);
     private static final Color QUESTION_RED_BG = new Color(0xD9, 0x43, 0x36);
     private static final Color QUESTION_GREEN_BG = new Color(0x3E, 0x8E, 0x55);
+
+    private static final String STREAM_TIP_HTML =
+            "<div style='font-family:SansSerif;color:#684F3E;text-align:center;padding:6px;'>"
+            + "<i>Tip: Type /help for commands (/name &lt;newname&gt;, /exit, /help). "
+            + "Click any shared image to preview.</i></div>";
 
     private static final String CARD_HOME = "HOME";
     private static final String CARD_SESSION = "SESSION";
@@ -165,6 +204,11 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
      * Builds the StudyHive frame, initializes timers and views, and binds window close cleanup.
      */
     public StudyHiveUI() {
+        // Dark text on light buttons so Open / Cancel in file choosers stay readable.
+        // Set here so it applies whichever main class launches the window.
+        UIManager.put("Button.background", CARD_LATTE);
+        UIManager.put("Button.foreground", TEXT_ESPRESSO);
+
         setTitle("StudyHive");
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         setMinimumSize(new Dimension(1140, 720));
@@ -190,6 +234,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         addWindowListener(new WindowAdapter() {
                 @Override
                 public void windowClosing(WindowEvent e) {
+                    if (client != null && !confirmLeave("Exit StudyHive")) return;
                     cleanupSession();
                     dispose();
                     System.exit(0);
@@ -441,6 +486,14 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
 
         bigAvatarBadge = new JLabel(StudyModels.createAvatarIcon(currentAvatar, 84), SwingConstants.CENTER);
         bigAvatarBadge.setAlignmentX(Component.CENTER_ALIGNMENT);
+        bigAvatarBadge.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        bigAvatarBadge.setToolTipText("Click to enlarge");
+        bigAvatarBadge.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                showLargeAvatar();
+            }
+        });
 
         // Animal avatar row + '+' button to pick a custom image
         JPanel avatarRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 5, 5));
@@ -463,6 +516,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                     for (JToggleButton b : avatarButtons) {
                         b.setBorder(new LineBorder(OUTLINE_DARK, b.isSelected() ? 2 : 1, false));
                     }
+                    showLargeAvatar();
             });
             group.add(tb);
             avatarButtons.add(tb);
@@ -563,17 +617,8 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                         "Avatar Error", JOptionPane.WARNING_MESSAGE);
                     return;
                 }
-                int crop = Math.min(original.getWidth(), original.getHeight());
-                BufferedImage square = original.getSubimage(
-                            (original.getWidth() - crop) / 2,
-                    (original.getHeight() - crop) / 2,
-                    crop, crop
-                );
-                BufferedImage resized = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
-                Graphics2D g2 = resized.createGraphics();
-                g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g2.drawImage(square, 0, 0, 128, 128, null);
-                g2.dispose();
+                BufferedImage resized = showAvatarAdjustDialog(original);
+                if (resized == null) return; // Cancelled
 
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 ImageIO.write(resized, "png", baos);
@@ -585,11 +630,165 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                 }
                 updateAvatarDisplays();
                 homeFooterStatus.setText("Selected custom image: " + file.getName());
-            } catch (IOException ex) {
-                JOptionPane.showMessageDialog(this, "Could not load image: " + ex.getMessage(),
-                    "Avatar Error", JOptionPane.ERROR_MESSAGE);
+            } catch (IOException | RuntimeException ex) {
+                Warn.show(this, "Avatar Error", "Could not load the image.", ex);
+            } catch (OutOfMemoryError ex) {
+                Warn.show(this, "Avatar Error", "The picture is too large. Choose a smaller one.");
             }
         }
+    }
+
+    /**
+     * Lets the user drag and zoom the picture inside a circle before setting it.
+     * Returns the 128x128 result, or null if cancelled.
+     */
+    private BufferedImage showAvatarAdjustDialog(BufferedImage source) {
+        final int view = 320;
+        final double fit = (double) view / Math.min(source.getWidth(), source.getHeight());
+        final double[] zoom = {1.0};
+        final double[] offset = { // top-left corner of the scaled picture inside the view
+            (view - source.getWidth() * fit) / 2, (view - source.getHeight() * fit) / 2
+        };
+        // Keeps the picture covering the whole frame
+        Runnable clamp = () -> {
+            double w = source.getWidth() * fit * zoom[0];
+            double h = source.getHeight() * fit * zoom[0];
+            offset[0] = Math.min(0, Math.max(view - w, offset[0]));
+            offset[1] = Math.min(0, Math.max(view - h, offset[1]));
+        };
+
+        JPanel canvas = new JPanel() {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g2.drawImage(source, (int) Math.round(offset[0]), (int) Math.round(offset[1]),
+                        (int) Math.round(source.getWidth() * fit * zoom[0]),
+                        (int) Math.round(source.getHeight() * fit * zoom[0]), null);
+                // Dim everything outside the circle
+                java.awt.geom.Area shade = new java.awt.geom.Area(new java.awt.Rectangle(0, 0, view, view));
+                shade.subtract(new java.awt.geom.Area(new java.awt.geom.Ellipse2D.Double(0, 0, view, view)));
+                g2.setColor(new Color(0, 0, 0, 150));
+                g2.fill(shade);
+                g2.setColor(Color.WHITE);
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawOval(1, 1, view - 3, view - 3);
+                g2.dispose();
+            }
+        };
+        canvas.setPreferredSize(new Dimension(view, view));
+        canvas.setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+
+        MouseAdapter drag = new MouseAdapter() {
+            private java.awt.Point last;
+
+            @Override
+            public void mousePressed(MouseEvent e) {
+                last = e.getPoint();
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent e) {
+                if (last == null) return;
+                offset[0] += e.getX() - last.x;
+                offset[1] += e.getY() - last.y;
+                last = e.getPoint();
+                clamp.run();
+                canvas.repaint();
+            }
+        };
+        canvas.addMouseListener(drag);
+        canvas.addMouseMotionListener(drag);
+
+        javax.swing.JSlider slider = new javax.swing.JSlider(100, 400, 100);
+        slider.setBackground(CARD_LATTE);
+        slider.addChangeListener(e -> {
+            double next = slider.getValue() / 100.0;
+            double ratio = next / zoom[0]; // zoom around the center of the frame
+            offset[0] = view / 2.0 - (view / 2.0 - offset[0]) * ratio;
+            offset[1] = view / 2.0 - (view / 2.0 - offset[1]) * ratio;
+            zoom[0] = next;
+            clamp.run();
+            canvas.repaint();
+        });
+        canvas.addMouseWheelListener(e -> slider.setValue(slider.getValue() - e.getWheelRotation() * 10));
+
+        JDialog dialog = new JDialog(this, "Adjust Profile Picture", true);
+        final boolean[] accepted = {false};
+
+        JButton setBtn = createVintageButton("Set Picture");
+        setBtn.addActionListener(e -> {
+            accepted[0] = true;
+            dialog.dispose();
+        });
+        JButton cancelBtn = createVintageButton("Cancel");
+        cancelBtn.addActionListener(e -> dialog.dispose());
+
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
+        buttons.setBackground(CARD_LATTE);
+        buttons.add(setBtn);
+        buttons.add(cancelBtn);
+
+        JLabel hint = new JLabel("Drag to move. Use the slider to zoom.", SwingConstants.CENTER);
+        hint.setForeground(TEXT_ESPRESSO);
+
+        JPanel south = new JPanel(new GridLayout(3, 1, 0, 6));
+        south.setBackground(CARD_LATTE);
+        south.add(hint);
+        south.add(slider);
+        south.add(buttons);
+
+        JPanel content = new JPanel(new BorderLayout(0, 10));
+        content.setBackground(CARD_LATTE);
+        content.setBorder(new EmptyBorder(14, 14, 14, 14));
+        content.add(canvas, BorderLayout.CENTER);
+        content.add(south, BorderLayout.SOUTH);
+
+        dialog.setContentPane(content);
+        dialog.setResizable(false);
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true); // Waits here until the dialog closes
+
+        if (!accepted[0]) return null;
+        BufferedImage result = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = result.createGraphics();
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.scale(128.0 / view, 128.0 / view);
+        g2.translate(offset[0], offset[1]);
+        g2.scale(fit * zoom[0], fit * zoom[0]);
+        g2.drawImage(source, 0, 0, null);
+        g2.dispose();
+        return result;
+    }
+
+    /**
+     * Shows the selected avatar enlarged in the center of the window.
+     */
+    private void showLargeAvatar() {
+        JDialog dialog = new JDialog(this, "Your Avatar", true);
+
+        JLabel picture = new JLabel(StudyModels.createAvatarIcon(currentAvatar, 320), SwingConstants.CENTER);
+        JButton closeBtn = createVintageButton("Close");
+        closeBtn.addActionListener(e -> dialog.dispose());
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER));
+        buttons.setBackground(CARD_LATTE);
+        buttons.add(closeBtn);
+
+        JPanel content = new JPanel(new BorderLayout(0, 10));
+        content.setBackground(CARD_LATTE);
+        content.setBorder(new EmptyBorder(18, 24, 12, 24));
+        content.add(picture, BorderLayout.CENTER);
+        content.add(buttons, BorderLayout.SOUTH);
+
+        dialog.setContentPane(content);
+        dialog.getRootPane().setDefaultButton(closeBtn);
+        dialog.setResizable(false);
+        dialog.pack();
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
     }
 
     /**
@@ -619,7 +818,9 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         topBar.setBorder(createOutlinedCardBorder(8, 12, 8, 12));
 
         JButton backBtn = createVintageButton("< Leave");
-        backBtn.addActionListener(e -> leaveSession());
+        backBtn.addActionListener(e -> {
+            if (confirmLeave("Leave Session")) leaveSession();
+        });
 
         JPanel titleCluster = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 0));
         titleCluster.setBackground(PANEL_MOCHA);
@@ -858,14 +1059,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                 }
         });
 
-        try {
-            htmlKit.insertHTML(htmlDoc, htmlDoc.getLength(),
-                "<div style='font-family:SansSerif;color:#684F3E;text-align:center;padding:6px;'>"
-                        + "<i>Tip: Type /help for commands (/name &lt;newname&gt;, /exit, /help). "
-                        + "Click any shared image to preview.</i></div>",
-                0, 0, null);
-        } catch (Exception ignored) {
-        }
+        appendStreamHtml(STREAM_TIP_HTML);
 
         JScrollPane chatScroll = new JScrollPane(chatStreamPane);
         chatScroll.setBorder(new LineBorder(OUTLINE_DARK, 1, false));
@@ -1007,18 +1201,22 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
      */
     private void openDimmedImageLightbox(StudyModels.BoardEntry entry) {
         if (entry == null || entry.base64Data == null || entry.base64Data.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Image data is unavailable.", "Image Preview", JOptionPane.INFORMATION_MESSAGE);
+            Warn.show(this, "Image Preview", "Image data is unavailable.");
             return;
         }
         byte[] imageBytes;
         try {
             imageBytes = Base64.getDecoder().decode(entry.base64Data);
         } catch (IllegalArgumentException ex) {
-            JOptionPane.showMessageDialog(this, "Could not decode image.", "Image Preview", JOptionPane.ERROR_MESSAGE);
+            Warn.show(this, "Image Preview", "Could not decode the image.", ex);
             return;
         }
 
         ImageIcon rawIcon = new ImageIcon(imageBytes);
+        if (rawIcon.getIconWidth() <= 0 || rawIcon.getIconHeight() <= 0) {
+            Warn.show(this, "Image Preview", "This image is damaged or in an unsupported format.");
+            return;
+        }
         int maxW = Math.max(360, getWidth() - 160);
         int maxH = Math.max(260, getHeight() - 160);
         Image displayImg = rawIcon.getImage();
@@ -1092,66 +1290,80 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     /**
      * Validates and saves the user's nickname from the profile sidebar.
      */
-    private void saveHomeProfile() {
+    private boolean saveHomeProfile() {
         String typed = nicknameField.getText().trim();
         if (typed.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter a non-blank nickname.", "Profile", JOptionPane.WARNING_MESSAGE);
-            return;
+            Warn.show(this, "Profile", "Please enter a non-blank nickname.");
+            return false;
         }
         currentNick = typed;
         homeFooterStatus.setText("Saved profile: " + currentNick + " (" +
                     StudyModels.avatarDisplayLabel(currentAvatar) + ")");
+        return true;
     }
+    /**
+     * Reads a port number from a field, warning the user and returning -1 if it is invalid.
+     */
+    private int readPort(JTextField field) {
+        try {
+            int port = Integer.parseInt(field.getText().trim());
+            if (port >= 1 && port <= 65535) {
+                return port;
+            }
+        } catch (NumberFormatException ignored) {
+            // Falls through to the warning below
+        }
+        Warn.show(this, "Invalid Port", "Enter a port number from 1 to 65535.");
+        return -1;
+    }
+
     /**
      * Starts an embedded StudyServer on the configured port and connects the host client to it.
      */
     private void handleCreateSession() {
-        saveHomeProfile();
-        int port;
+        if (!saveHomeProfile()) return;
+        int port = readPort(defaultPortField);
+        if (port < 0) return;
+
+        cleanupSession();
         try {
-            port = Integer.parseInt(defaultPortField.getText().trim());
-        } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Enter a valid port number.", "Invalid Port", JOptionPane.ERROR_MESSAGE);
+            embeddedServer = new StudyServer(port,
+                    message -> Warn.show(this, "Server Warning", message));
+            embeddedServer.open(); // Fails here, visibly, if the port cannot be used
+            embeddedServer.start();
+        } catch (BindException ex) {
+            cleanupSession();
+            Warn.show(this, "Host Error", "Port " + port + " is already in use or not allowed. Try another port.", ex);
+            return;
+        } catch (IOException | RuntimeException ex) {
+            cleanupSession();
+            Warn.show(this, "Host Error", "Could not start the host server.", ex);
             return;
         }
-        try {
-            cleanupSession();
-            embeddedServer = new StudyServer(port);
-            embeddedServer.start();
-            isHosting = true;
-            activeHostIp = StudyModels.detectLocalIp();
-            activePort = port;
-            sessionElapsedSeconds = 0L;
-            joinedElapsedSeconds = 0L;
-            connectToServer("127.0.0.1", port);
-        } catch (Exception ex) {
-            JOptionPane.showMessageDialog(this, "Could not start host server: " + ex.getMessage(),
-                "Host Error", JOptionPane.ERROR_MESSAGE);
-        }
+        isHosting = true;
+        activeHostIp = StudyModels.detectLocalIp();
+        deviceIpField.setText(activeHostIp);
+        activePort = port;
+        connectToServer("127.0.0.1", port);
     }
 
     /**
      * Validates IP and port inputs and connects as a peer to an existing StudyHive session.
      */
     private void handleJoinSession() {
-        saveHomeProfile();
+        if (!saveHomeProfile()) return;
         String ip = joinIpField.getText().trim();
         if (ip.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Enter the host's IP address.", "Invalid IP", JOptionPane.WARNING_MESSAGE);
+            Warn.show(this, "Invalid IP", "Enter the host's IP address.");
             return;
         }
-        int port;
-        try {
-            port = Integer.parseInt(joinPortField.getText().trim());
-        } catch (NumberFormatException ex) {
-            JOptionPane.showMessageDialog(this, "Enter a valid port number.", "Invalid Port", JOptionPane.ERROR_MESSAGE);
-            return;
-        }
+        int port = readPort(joinPortField);
+        if (port < 0) return;
+
+        cleanupSession();
         isHosting = false;
         activeHostIp = ip;
         activePort = port;
-        sessionElapsedSeconds = 0L;
-        joinedElapsedSeconds = 0L;
         connectToServer(ip, port);
     }
 
@@ -1159,6 +1371,9 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
      * Connects StudyClient, starts the session timer, updates status info, and switches to Session view.
      */
     private void connectToServer(String connectIp, int port) {
+        resetSessionHistory();
+        sessionElapsedSeconds = 0L;
+        joinedElapsedSeconds = 0L;
         try {
             client = new StudyClient(connectIp, port, currentNick, currentAvatar, this);
             client.connect();
@@ -1167,11 +1382,42 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
             sessionTimer.start();
             cardLayout.show(rootCards, CARD_SESSION);
             appendActivityLog(currentNick + (isHosting ? " (Host) created the session." : " joined the session."));
-        } catch (Exception ex) {
-            sessionTimer.stop();
-            JOptionPane.showMessageDialog(this, "Connection failed: " + ex.getMessage(),
-                "Connection Error", JOptionPane.ERROR_MESSAGE);
+        } catch (UnknownHostException ex) {
+            failConnection("Unknown host. Check the IP address.", ex);
+        } catch (ConnectException ex) {
+            failConnection("No session found. Check that the host is running and the IP and port are correct.", ex);
+        } catch (SocketTimeoutException ex) {
+            failConnection("The connection timed out. Check the network and firewall.", ex);
+        } catch (IOException | RuntimeException ex) {
+            failConnection("Connection failed.", ex);
         }
+    }
+
+    /**
+     * Releases sockets after a failed connection and warns the user.
+     */
+    private void failConnection(String message, Exception ex) {
+        cleanupSession();
+        Warn.show(this, "Connection Error", message, ex);
+    }
+
+    /**
+     * Asks the user to confirm leaving. The host is warned that the session ends for everyone.
+     */
+    private boolean confirmLeave(String title) {
+        String message;
+        if (isHosting) {
+            int others = Math.max(0, onlinePeersModel.size() - 1);
+            message = "You are the HOST. Leaving will END the session for everyone"
+                    + (others > 0 ? " (" + others + " other peer(s) connected)" : "") + ".\n"
+                    + "All chat, notes, and shared files will be cleared.\n\nEnd the session?";
+        } else {
+            message = "Are you sure you want to leave this session?";
+        }
+        Object[] options = {"Yes", "No"};
+        int choice = JOptionPane.showOptionDialog(this, message, title, JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE, null, options, options[1]); // "No" is the safe default
+        return choice == 0;
     }
 
     /**
@@ -1183,14 +1429,31 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
             client.sendCommand("/exit");
         }
         cleanupSession();
+        resetSessionHistory();
+        sessionElapsedSeconds = 0L;
+        joinedElapsedSeconds = 0L;
+        cardLayout.show(rootCards, CARD_HOME);
+    }
+
+    /**
+     * Clears the stream, board, peers, log, search, and composer so no old history remains.
+     */
+    private void resetSessionHistory() {
         allEntries.clear();
         entriesById.clear();
         boardListModel.clear();
         onlinePeersModel.clear();
         activityLogArea.setText("");
-        sessionElapsedSeconds = 0L;
-        joinedElapsedSeconds = 0L;
-        cardLayout.show(rootCards, CARD_HOME);
+
+        htmlDoc = new HTMLDocument();
+        chatStreamPane.setDocument(htmlDoc);
+        appendStreamHtml(STREAM_TIP_HTML);
+
+        keywordSearchField.setText("");
+        categoryFilterCombo.setSelectedIndex(0);
+        messageInputField.setText("");
+        tagNoteCheck.setSelected(false);
+        tagQuestionCheck.setSelected(false);
     }
 
     /**
@@ -1213,7 +1476,11 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
      */
     private void handleSendMessage() {
         String raw = messageInputField.getText().trim();
-        if (raw.isEmpty() || client == null) {
+        if (raw.isEmpty()) {
+            return;
+        }
+        if (client == null) {
+            Warn.show(this, "Not Connected", "You are not connected to a session.");
             return;
         }
         messageInputField.setText("");
@@ -1223,10 +1490,12 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                 appendCenteredNotice("Available commands: /name <newname>, /exit, /help");
                 return;
             }
-            client.sendCommand(raw);
-            if (raw.toLowerCase().startsWith("/exit")) {
-                leaveSession();
+            // Confirm before the server is told, so "No" keeps you connected
+            if (raw.equalsIgnoreCase("/exit")) {
+                if (confirmLeave("Leave Session")) leaveSession();
+                return;
             }
+            client.sendCommand(raw);
             return;
         }
 
@@ -1252,10 +1521,15 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
             try {
                 byte[] bytes = Files.readAllBytes(file.toPath());
                 String b64 = Base64.getEncoder().encodeToString(bytes);
+                if (client == null) {
+                    Warn.show(this, "File Error", "You are no longer connected.");
+                    return;
+                }
                 client.sendFile(file.getName(), StudyModels.formatFileSize(bytes.length), b64);
-            } catch (IOException ex) {
-                JOptionPane.showMessageDialog(this, "Could not read file: " + ex.getMessage(),
-                    "File Error", JOptionPane.ERROR_MESSAGE);
+            } catch (IOException | RuntimeException ex) {
+                Warn.show(this, "File Error", "Could not read or send the file.", ex);
+            } catch (OutOfMemoryError ex) {
+                Warn.show(this, "File Error", "The file is too large to send. Choose a smaller one.");
             }
         }
     }
@@ -1270,12 +1544,21 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
             File file = chooser.getSelectedFile();
             try {
+                if (ImageIO.read(file) == null) {
+                    Warn.show(this, "Image Error", "The selected file is not a supported image.");
+                    return;
+                }
                 byte[] bytes = Files.readAllBytes(file.toPath());
                 String b64 = Base64.getEncoder().encodeToString(bytes);
+                if (client == null) {
+                    Warn.show(this, "Image Error", "You are no longer connected.");
+                    return;
+                }
                 client.sendImage(file.getName(), StudyModels.formatFileSize(bytes.length), b64);
-            } catch (IOException ex) {
-                JOptionPane.showMessageDialog(this, "Could not read image: " + ex.getMessage(),
-                    "Image Error", JOptionPane.ERROR_MESSAGE);
+            } catch (IOException | RuntimeException ex) {
+                Warn.show(this, "Image Error", "Could not read or send the file.", ex);
+            } catch (OutOfMemoryError ex) {
+                Warn.show(this, "Image Error", "The file is too large to send. Choose a smaller one.");
             }
         }
     }
@@ -1286,14 +1569,18 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     private void handleRespondToQuestion() {
         StudyModels.BoardEntry selected = boardJList.getSelectedValue();
         if (selected == null || selected.type != StudyModels.EntryType.QUESTION || client == null) {
-            JOptionPane.showMessageDialog(this, "Select a QUESTION item from the left list first.",
-                "Respond to Question", JOptionPane.INFORMATION_MESSAGE);
+            Warn.show(this, "Respond to Question", "Select a QUESTION item from the left list first.");
             return;
         }
         String reply = JOptionPane.showInputDialog(this,
             "Reply to " + selected.author + "'s question:\n\"" + selected.content + "\"",
             "Respond to Question", JOptionPane.PLAIN_MESSAGE);
-        if (reply != null && !reply.trim().isEmpty()) {
+        if (reply == null) return; // Cancelled
+        if (reply.trim().isEmpty()) {
+            Warn.show(this, "Respond to Question", "The reply cannot be blank.");
+        } else if (client == null) {
+            Warn.show(this, "Respond to Question", "You are no longer connected.");
+        } else {
             client.sendResponse(selected.id, reply.trim());
         }
     }
@@ -1304,8 +1591,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     private void handleMarkQuestionResolved() {
         StudyModels.BoardEntry selected = boardJList.getSelectedValue();
         if (selected == null || selected.type != StudyModels.EntryType.QUESTION || client == null) {
-            JOptionPane.showMessageDialog(this, "Select a QUESTION item from the left list first.",
-                "Mark Question Resolved", JOptionPane.INFORMATION_MESSAGE);
+            Warn.show(this, "Mark Question Resolved", "Select a QUESTION item from the left list first.");
             return;
         }
         client.sendResolve(selected.id, !selected.resolved);
@@ -1317,8 +1603,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     private void handleSaveSelectedMediaOrFile() {
         StudyModels.BoardEntry selected = boardJList.getSelectedValue();
         if (selected == null || (selected.type != StudyModels.EntryType.IMAGE && selected.type != StudyModels.EntryType.FILE)) {
-            JOptionPane.showMessageDialog(this, "Select an IMAGE or FILE entry in the left list to download.",
-                "Save Media / File", JOptionPane.INFORMATION_MESSAGE);
+            Warn.show(this, "Save Media / File", "Select an IMAGE or FILE entry in the left list to download.");
             return;
         }
         saveEntryToDisk(selected, this);
@@ -1329,8 +1614,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
      */
     private void saveEntryToDisk(StudyModels.BoardEntry entry, Component parent) {
         if (entry.base64Data == null || entry.base64Data.isEmpty()) {
-            JOptionPane.showMessageDialog(parent, "No file payload available for this entry.",
-                "Download Error", JOptionPane.WARNING_MESSAGE);
+            Warn.show(parent, "Download Error", "No file payload available for this entry.");
             return;
         }
         JFileChooser saver = new JFileChooser();
@@ -1342,9 +1626,10 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
                 appendActivityLog("Saved attachment: " + saver.getSelectedFile().getName());
                 JOptionPane.showMessageDialog(parent, "Saved to " + saver.getSelectedFile().getAbsolutePath(),
                     "Download Complete", JOptionPane.INFORMATION_MESSAGE);
-            } catch (Exception ex) {
-                JOptionPane.showMessageDialog(parent, "Failed to save file: " + ex.getMessage(),
-                    "Save Error", JOptionPane.ERROR_MESSAGE);
+            } catch (IOException | RuntimeException ex) {
+                Warn.show(parent, "Save Error", "Failed to save the file.", ex);
+            } catch (OutOfMemoryError ex) {
+                Warn.show(parent, "Save Error", "The file is too large to save.");
             }
         }
     }
@@ -1393,6 +1678,33 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         connectionStatusArea.setText(sb.toString());
     }
 
+    private final Map<String, String> avatarImageUrls = new HashMap<>();
+
+    /**
+     * Returns an image tag for a sender's avatar. The stream can only load images
+     * from a URL, so each avatar is saved once as a temporary PNG.
+     */
+    private String avatarImageHtml(String avatar) {
+        String url = avatarImageUrls.get(avatar);
+        if (url == null) {
+            try {
+                File file = File.createTempFile("studyhive-avatar", ".png");
+                file.deleteOnExit();
+                BufferedImage image = new BufferedImage(28, 28, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g2 = image.createGraphics();
+                StudyModels.createAvatarIcon(avatar, 28).paintIcon(null, g2, 0, 0);
+                g2.dispose();
+                ImageIO.write(image, "png", file);
+                url = file.toURI().toString();
+                avatarImageUrls.put(avatar, url);
+            } catch (IOException | RuntimeException ex) {
+                Warn.once("streamAvatar", "Avatar Warning", "Could not show an avatar in the chat.", ex);
+                return "";
+            }
+        }
+        return "<img src='" + url + "' width='28' height='28'>";
+    }
+
     /**
      * Inserts HTML markup at the end of the live stream and auto-scrolls to the bottom.
      */
@@ -1400,7 +1712,8 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         try {
             htmlKit.insertHTML(htmlDoc, htmlDoc.getLength(), html, 0, 0, null);
             chatStreamPane.setCaretPosition(htmlDoc.getLength());
-        } catch (BadLocationException | IOException ignored) {
+        } catch (BadLocationException | IOException | RuntimeException ex) {
+            Warn.show(this, "Display Error", "Could not show an item in the study stream.", ex);
         }
     }
     /**
@@ -1429,7 +1742,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     }
 
     // =========================================================================
-    // StudyClient.Listener Callbacks
+    // HiveListener Callbacks
     // =========================================================================
 
     @Override
@@ -1445,7 +1758,7 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
     public void onChatMessage(String sender, String avatar, String message, String timestamp) {
         SwingUtilities.invokeLater(() -> {
                 appendStreamHtml("<div style='font-family:SansSerif;color:#2B1A10;margin:5px 0;'>"
-                            + "<b>[" + escapeHtml(StudyModels.avatarDisplayLabel(avatar)) + "] " + escapeHtml(sender) + "</b> "
+                            + avatarImageHtml(avatar) + "&nbsp;<b>" + escapeHtml(sender) + "</b> "
                             + "<span style='color:#684F3E;font-size:11px;'>" + escapeHtml(timestamp) + "</span><br/>"
                             + escapeHtml(message) + "</div>");
                 appendActivityLog("Message from " + sender);
@@ -1532,15 +1845,1204 @@ public class StudyHiveUI extends JFrame implements StudyClient.Listener {
         SwingUtilities.invokeLater(() -> {
                 appendCenteredNotice(notice);
                 appendActivityLog(notice);
+                if ("INFO".equals(category) && (notice.contains("already taken")
+                        || notice.contains("cannot be blank") || notice.startsWith("Unknown command"))) {
+                    Warn.show(this, "Command Warning", notice);
+                } else if ("ERROR".equals(category)) {
+                    Warn.show(this, "Server Warning", notice);
+                }
         });
+    }
+
+    @Override
+    public void onSystemWarning(String message) {
+        Warn.show(this, "Connection Warning", message);
     }
 
     @Override
     public void onDisconnected(String reason) {
         SwingUtilities.invokeLater(() -> {
+                if (client == null) return; // The user already left
                 sessionTimer.stop();
                 appendCenteredNotice("Disconnected: " + reason);
                 appendActivityLog("Disconnected: " + reason);
+                Warn.show(this, "Disconnected", reason);
         });
     }
+
+    /**
+     * Entry point for StudyHive.
+     * Applies the warm cream-brown and coffee-brown vintage UI theme and opens the main window.
+     */
+    static class Main {
+
+        /**
+         * Configures Swing UI defaults and launches StudyHiveUI on the Event Dispatch Thread.
+         */
+        public static void main(String[] args) {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception ex) {
+                Warn.show(null, "Theme Warning", "Could not apply the system look and feel.", ex);
+            }
+
+            // Safety net: any exception not handled elsewhere still produces a warning
+            Thread.setDefaultUncaughtExceptionHandler((thread, ex) ->
+                    Warn.show(null, "Unexpected Error", "Something went wrong.", ex));
+
+            // [MODIFIABLE THEME PALETTE] Adjust hex RGB values below to customize the vintage palette.
+            // REMINDER: Keep sufficient contrast between backgrounds and text/icons so labels stay legible.
+            Color creamBrownBg = new Color(0xEC, 0xE0, 0xD1);   // Warm cream-brown background
+            Color vintageBtnBrown = new Color(0x8C, 0x62, 0x39); // Medium coffee-brown button fill
+            Color darkOutline = new Color(0x3B, 0x23, 0x14);    // Dark espresso border outline
+
+            UIManager.put("Panel.background", creamBrownBg);
+            UIManager.put("Button.background", vintageBtnBrown);
+            UIManager.put("Button.foreground", creamBrownBg);
+            UIManager.put("TextField.border", BorderFactory.createLineBorder(darkOutline, 1));
+            UIManager.put("defaultFont", new Font("SansSerif", Font.PLAIN, 13));
+
+            SwingUtilities.invokeLater(() -> {
+                try {
+                    StudyHiveUI frame = new StudyHiveUI();
+                    frame.setVisible(true);
+                } catch (RuntimeException ex) {
+                    Warn.show(null, "Startup Error", "StudyHive could not start.", ex);
+                }
+            });
+        }
+    }
+
+    /**
+     * Shared domain models, formatting/network utilities, Base64 protocol helpers,
+     * and circular avatar/logo rendering for StudyHive.
+     */
+    static class StudyModels {
+
+        // [MODIFIABLE DEFAULT PORT] Change default port if another local app uses 5000.
+        public static final int DEFAULT_PORT = 5000;
+
+        // [MODIFIABLE ANIMAL AVATARS] Animal-only preset list used in the profile avatar picker.
+        // REMINDER: If you add/rename an animal here and place image files in src/main/resources/avatars/,
+        // ensure the image files are placed inside the project resources folder and match the lowercase name
+        // (e.g., "BEAR" -> src/main/resources/avatars/bear.png or .jpg).
+        public static final String[] ANIMAL_AVATARS = {"OWL", "FOX", "CAT", "BEAR", "RABBIT", "DEER"};
+
+        /**
+         * Types of structured study board items broadcast across the session.
+         */
+        public enum EntryType {
+            NOTE, QUESTION, IMAGE, FILE
+        }
+
+        /**
+         * Represents a single peer reply attached to a study question.
+         */
+        public static class ResponseItem {
+            public final String author;
+            public final String text;
+            public final String timestamp;
+
+            /**
+             * Creates an immutable question response record.
+             */
+            public ResponseItem(String author, String text, String timestamp) {
+                this.author = author;
+                this.text = text;
+                this.timestamp = timestamp;
+            }
+        }
+
+        /**
+         * Represents a note, question, image, or file shared on the study board.
+         */
+        public static class BoardEntry {
+            public final String id;
+            public final EntryType type;
+            public final String author;
+            public final String content;
+            public final String fileName;
+            public final String base64Data;
+            public final String timestamp;
+            public boolean resolved;
+            public final List<ResponseItem> responses = new ArrayList<>();
+
+            /**
+             * Creates a board entry with optional file/image payload and resolution state.
+             */
+            public BoardEntry(String id, EntryType type, String author, String content,
+                String fileName, String base64Data, String timestamp, boolean resolved) {
+                this.id = id;
+                this.type = type;
+                this.author = author;
+                this.content = content;
+                this.fileName = fileName;
+                this.base64Data = base64Data;
+                this.timestamp = timestamp;
+                this.resolved = resolved;
+            }
+        }
+
+        /**
+         * Returns the current local wall-clock time formatted as HH:mm.
+         */
+        public static String nowTime() {
+            return LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"));
+        }
+
+        /**
+         * Formats a non-negative elapsed second count into HH:MM:SS for session timers.
+         */
+        public static String formatDuration(long totalSeconds) {
+            long safe = Math.max(0L, totalSeconds);
+            long hours = safe / 3600L;
+            long minutes = (safe % 3600L) / 60L;
+            long seconds = safe % 60L;
+            return String.format("%02d:%02d:%02d", hours, minutes, seconds);
+        }
+
+        /**
+         * Converts raw byte counts into readable B, KB, or MB labels.
+         */
+        public static String formatFileSize(long bytes) {
+            if (bytes < 1024) return bytes + " B";
+            if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0);
+            return String.format("%.2f MB", bytes / (1024.0 * 1024.0));
+        }
+
+        public static final String NO_NETWORK = "Not connected";
+
+        /**
+         * Returns this device's LAN IPv4 address, never a 127.x loopback address.
+         */
+        public static String detectLocalIp() {
+            // Ask the OS which adapter it uses to reach the network (UDP connect sends no data)
+            try (java.net.DatagramSocket probe = new java.net.DatagramSocket()) {
+                probe.connect(InetAddress.getByName("8.8.8.8"), 53);
+                InetAddress addr = probe.getLocalAddress();
+                if (isUsable(addr)) {
+                    return addr.getHostAddress();
+                }
+            } catch (Exception ignored) {
+                // No internet route (for example a LAN-only hotspot): check the adapters below
+            }
+            try {
+                String fallback = null;
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces.hasMoreElements()) {
+                    NetworkInterface iface = ifaces.nextElement();
+                    if (!iface.isUp() || iface.isLoopback()) continue;
+                    String name = iface.getDisplayName().toLowerCase();
+                    boolean virtual = iface.isVirtual() || name.contains("virtual")
+                            || name.contains("vmware") || name.contains("hyper-v") || name.contains("docker");
+                    Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                    while (addrs.hasMoreElements()) {
+                        InetAddress addr = addrs.nextElement();
+                        if (!isUsable(addr)) continue;
+                        if (!virtual) return addr.getHostAddress();
+                        if (fallback == null) fallback = addr.getHostAddress();
+                    }
+                }
+                if (fallback != null) return fallback;
+            } catch (Exception e) {
+                Warn.once("ip", "Network Warning", "Could not detect your IP address.", e);
+            }
+            return NO_NETWORK;
+        }
+
+        /** True for a real IPv4 address (not loopback, empty, or self-assigned 169.254.x.x). */
+        private static boolean isUsable(InetAddress addr) {
+            return addr instanceof Inet4Address && !addr.isLoopbackAddress()
+                    && !addr.isAnyLocalAddress() && !addr.isLinkLocalAddress();
+        }
+
+        /**
+         * Builds a circular avatar icon from a custom uploaded image ("CUSTOM:<base64>"),
+         * a bundled animal image resource, or a warm vintage animal fallback badge.
+         */
+        public static ImageIcon createAvatarIcon(String avatarSpec, int size) {
+            BufferedImage canvas = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g2 = canvas.createGraphics();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+
+            BufferedImage sourceImg = loadAvatarSourceImage(avatarSpec);
+
+            Ellipse2D.Float circle = new Ellipse2D.Float(1, 1, size - 2, size - 2);
+            g2.setClip(circle);
+
+            if (sourceImg != null) {
+                int w = sourceImg.getWidth();
+                int h = sourceImg.getHeight();
+                int crop = Math.min(w, h);
+                int x = (w - crop) / 2;
+                int y = (h - crop) / 2;
+                BufferedImage cropped = sourceImg.getSubimage(x, y, crop, crop);
+                Image scaled = cropped.getScaledInstance(size, size, Image.SCALE_SMOOTH);
+                g2.drawImage(scaled, 0, 0, null);
+            } else {
+                // [MODIFIABLE FALLBACK ANIMAL BADGE COLORS] Adjust colors if no image file is found.
+                String key = (avatarSpec == null || avatarSpec.isBlank()) ? "CAT" : avatarSpec.toUpperCase();
+                Color bg = switch (key) {
+                    case "OWL" -> new Color(0xA9, 0xC4, 0xC0);
+                    case "FOX" -> new Color(0xF2, 0xD7, 0xA6);
+                    case "BEAR" -> new Color(0xC8, 0xD5, 0xA8);
+                    case "RABBIT" -> new Color(0xE8, 0xBF, 0xB8);
+                    case "DEER" -> new Color(0xB7, 0xD0, 0xA0);
+                    default -> new Color(0xC9, 0xC3, 0xE0);
+                };
+                g2.setColor(bg);
+                g2.fill(circle);
+
+                if (drawAnimal(g2, key, size)) {
+                    // Animal picture drawn; skip the text badge
+                } else {
+                g2.setColor(new Color(0xEC, 0xE0, 0xD1));
+                int fontSize = Math.max(9, size / 4);
+                g2.setFont(new Font("SansSerif", Font.BOLD, fontSize));
+                FontMetrics fm = g2.getFontMetrics();
+                String label = key.length() > 5 ? key.substring(0, 5) : key;
+                int tx = (size - fm.stringWidth(label)) / 2;
+                int ty = (size - fm.getHeight()) / 2 + fm.getAscent();
+                g2.drawString(label, tx, ty);
+                }
+            }
+
+            g2.setClip(null);
+            g2.setColor(new Color(0x3B, 0x23, 0x14));
+            g2.setStroke(new BasicStroke(Math.max(1.5f, size / 32f)));
+            g2.draw(circle);
+            g2.dispose();
+            return new ImageIcon(canvas);
+        }
+
+        /**
+         * Draws a cartoon animal face on a 100x100 grid scaled to the icon size.
+         * Returns false for an unknown animal name.
+         */
+        private static boolean drawAnimal(Graphics2D target, String key, int size) {
+            if (!java.util.Arrays.asList(ANIMAL_AVATARS).contains(key)) return false;
+            Graphics2D g = (Graphics2D) target.create();
+            g.scale(size / 100.0, size / 100.0);
+
+            Color dark = new Color(0x2B, 0x1A, 0x10);
+            Color white = new Color(0xFF, 0xFA, 0xF2);
+            Color pink = new Color(0xE8, 0x9A, 0x9A);
+
+            switch (key) {
+                case "OWL" -> {
+                    Color body = new Color(0x7B, 0x53, 0x34);
+                    triangle(g, body, 18, 14, 45, 28, 20, 48);
+                    triangle(g, body, 82, 14, 55, 28, 80, 48);
+                    oval(g, body, 16, 22, 68, 70);
+                    oval(g, new Color(0xD8, 0xB8, 0x8C), 30, 58, 40, 34);
+                    oval(g, white, 21, 31, 29, 29);
+                    oval(g, white, 50, 31, 29, 29);
+                    eye(g, 35.5, 45.5, 8);
+                    eye(g, 64.5, 45.5, 8);
+                    triangle(g, new Color(0xE9, 0x9B, 0x2D), 43, 55, 57, 55, 50, 68);
+                }
+                case "FOX" -> {
+                    Color fur = new Color(0xD9, 0x6C, 0x2C);
+                    triangle(g, fur, 14, 10, 45, 34, 18, 52);
+                    triangle(g, fur, 86, 10, 55, 34, 82, 52);
+                    triangle(g, dark, 20, 19, 35, 33, 23, 39);
+                    triangle(g, dark, 80, 19, 65, 33, 77, 39);
+                    oval(g, fur, 18, 26, 64, 52);
+                    triangle(g, fur, 18, 52, 82, 52, 50, 90);
+                    triangle(g, white, 19, 55, 48, 66, 48, 88);
+                    triangle(g, white, 81, 55, 52, 66, 52, 88);
+                    eye(g, 36, 50, 5);
+                    eye(g, 64, 50, 5);
+                    oval(g, dark, 43, 76, 14, 11);
+                }
+                case "CAT" -> {
+                    Color fur = new Color(0x8D, 0x8A, 0x93);
+                    triangle(g, fur, 17, 12, 46, 32, 18, 52);
+                    triangle(g, fur, 83, 12, 54, 32, 82, 52);
+                    triangle(g, pink, 22, 22, 37, 32, 23, 42);
+                    triangle(g, pink, 78, 22, 63, 32, 77, 42);
+                    oval(g, fur, 16, 26, 68, 62);
+                    oval(g, white, 33, 60, 34, 24);
+                    eye(g, 36, 50, 6);
+                    eye(g, 64, 50, 6);
+                    triangle(g, pink, 45, 63, 55, 63, 50, 69);
+                    g.setColor(dark);
+                    g.setStroke(new BasicStroke(1.6f));
+                    g.drawLine(50, 69, 45, 75);
+                    g.drawLine(50, 69, 55, 75);
+                    for (int dy = -5; dy <= 5; dy += 5) {
+                        g.drawLine(30, 68 + dy / 2, 10, 68 + dy);
+                        g.drawLine(70, 68 + dy / 2, 90, 68 + dy);
+                    }
+                }
+                case "BEAR" -> {
+                    Color fur = new Color(0x8A, 0x5A, 0x34);
+                    Color tan = new Color(0xD9, 0xB3, 0x84);
+                    oval(g, fur, 12, 16, 30, 30);
+                    oval(g, fur, 58, 16, 30, 30);
+                    oval(g, tan, 19, 23, 16, 16);
+                    oval(g, tan, 65, 23, 16, 16);
+                    oval(g, fur, 16, 24, 68, 66);
+                    oval(g, tan, 31, 55, 38, 30);
+                    eye(g, 36, 48, 5);
+                    eye(g, 64, 48, 5);
+                    oval(g, dark, 42, 60, 16, 11);
+                    g.setColor(dark);
+                    g.setStroke(new BasicStroke(2f));
+                    g.drawLine(50, 70, 50, 76);
+                    g.drawArc(42, 69, 16, 10, 200, 140);
+                }
+                case "RABBIT" -> {
+                    oval(g, white, 27, 4, 19, 52);
+                    oval(g, white, 54, 4, 19, 52);
+                    oval(g, pink, 32, 11, 9, 36);
+                    oval(g, pink, 59, 11, 9, 36);
+                    oval(g, white, 20, 36, 60, 55);
+                    eye(g, 38, 57, 5);
+                    eye(g, 62, 57, 5);
+                    triangle(g, pink, 45, 68, 55, 68, 50, 74);
+                    g.setColor(dark);
+                    g.setStroke(new BasicStroke(1.6f));
+                    g.drawLine(50, 74, 45, 79);
+                    g.drawLine(50, 74, 55, 79);
+                    g.fillRect(46, 80, 8, 7);
+                    g.setColor(white);
+                    g.fillRect(47, 80, 6, 6);
+                }
+                case "DEER" -> {
+                    Color fur = new Color(0xB5, 0x78, 0x45);
+                    g.setColor(new Color(0x5C, 0x3A, 0x20));
+                    g.setStroke(new BasicStroke(5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.drawPolyline(new int[]{39, 32, 28}, new int[]{36, 22, 6}, 3);
+                    g.drawLine(32, 22, 18, 16);
+                    g.drawPolyline(new int[]{61, 68, 72}, new int[]{36, 22, 6}, 3);
+                    g.drawLine(68, 22, 82, 16);
+                    oval(g, fur, 8, 36, 32, 18);
+                    oval(g, fur, 60, 36, 32, 18);
+                    oval(g, pink, 14, 41, 18, 8);
+                    oval(g, pink, 68, 41, 18, 8);
+                    oval(g, fur, 26, 28, 48, 64);
+                    oval(g, new Color(0xF1, 0xDF, 0xC2), 34, 64, 32, 27);
+                    eye(g, 38, 52, 5);
+                    eye(g, 62, 52, 5);
+                    oval(g, dark, 42, 70, 16, 11);
+                }
+                default -> {
+                }
+            }
+            g.dispose();
+            return true;
+        }
+
+        private static void oval(Graphics2D g, Color color, int x, int y, int w, int h) {
+            g.setColor(color);
+            g.fillOval(x, y, w, h);
+        }
+
+        private static void triangle(Graphics2D g, Color color, int x1, int y1, int x2, int y2, int x3, int y3) {
+            g.setColor(color);
+            g.fillPolygon(new int[]{x1, x2, x3}, new int[]{y1, y2, y3}, 3);
+        }
+
+        /** A dark round eye with a small highlight. */
+        private static void eye(Graphics2D g, double cx, double cy, double r) {
+            g.setColor(new Color(0x2B, 0x1A, 0x10));
+            g.fill(new Ellipse2D.Double(cx - r, cy - r, r * 2, r * 2));
+            g.setColor(Color.WHITE);
+            g.fill(new Ellipse2D.Double(cx - r * 0.1, cy - r * 0.65, r * 0.6, r * 0.6));
+        }
+
+        /**
+         * Loads a custom Base64 avatar image or looks up a matching animal image in /avatars/.
+         */
+        private static BufferedImage loadAvatarSourceImage(String avatarSpec) {
+            if (avatarSpec == null || avatarSpec.isBlank()) return null;
+            try {
+                if (avatarSpec.startsWith("CUSTOM:")) {
+                    byte[] bytes = Base64.getDecoder().decode(avatarSpec.substring("CUSTOM:".length()));
+                    return ImageIO.read(new ByteArrayInputStream(bytes));
+                }
+                // [MODIFIABLE AVATAR RESOURCE PATH] Change "/avatars/" if you store animal images elsewhere.
+                // REMINDER: Ensure image files (e.g., owl.png, fox.png, cat.png, bear.png, rabbit.png, deer.png)
+                // are placed inside the project resources folder (such as src/main/resources/avatars/) so Maven/NetBeans
+                // copies them into the compiled classpath.
+                String lower = avatarSpec.toLowerCase();
+                for (String ext : new String[]{".png", ".jpg", ".jpeg"}) {
+                    InputStream stream = StudyModels.class.getResourceAsStream("/avatars/" + lower + ext);
+                    if (stream != null) {
+                        return ImageIO.read(stream);
+                    }
+                }
+            } catch (Exception ex) {
+                Warn.once("avatar", "Avatar Warning", "An avatar picture could not be loaded.", ex);
+            }
+            return null;
+        }
+
+        /**
+         * Builds the StudyHive brand logo icon from a custom logo image resource,
+         * falling back to a clean vintage StudyHive emblem if no image file is bundled.
+         */
+        public static ImageIcon createStudyHiveLogoIcon(int width, int height) {
+            BufferedImage canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g2 = canvas.createGraphics();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+
+            try {
+                // [MODIFIABLE LOGO RESOURCE PATH] Replace with your own StudyHive logo file in resources.
+                // REMINDER: Ensure your logo image file (e.g., src/main/resources/logo/studyhive_logo.png)
+                // is included inside the project folder and packaged in the build output.
+                for (String path : new String[]{"/logo/studyhive_logo.png", "/logo/studyhive_logo.jpg", "/studyhive_logo.png"}) {
+                    InputStream stream = StudyModels.class.getResourceAsStream(path);
+                    if (stream != null) {
+                        BufferedImage logoImg = ImageIO.read(stream);
+                        if (logoImg != null) {
+                            double scale = Math.min((double) width / logoImg.getWidth(), (double) height /logoImg.getHeight());
+                            int drawW = Math.max(1, (int) (logoImg.getWidth() * scale));
+                            int drawH = Math.max(1, (int) (logoImg.getHeight() * scale));
+                            int dx = (width - drawW) / 2;
+                            int dy = (height - drawH) / 2;
+                            g2.drawImage(logoImg.getScaledInstance(drawW, drawH, Image.SCALE_SMOOTH), dx, dy, null);
+                            g2.dispose();
+                            return new ImageIcon(canvas);
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                Warn.once("logo", "Logo Warning", "The logo picture could not be loaded.", ex);
+            }
+
+            // Fallback vintage emblem (rounded coffee badge + open book motif)
+            int pad = 2;
+            g2.setColor(new Color(0x8C, 0x62, 0x39));
+            g2.fillRoundRect(pad, pad, width - pad * 2, height - pad * 2, 10, 10);
+            g2.setColor(new Color(0x3B, 0x23, 0x14));
+            g2.setStroke(new BasicStroke(1.5f));
+            g2.drawRoundRect(pad, pad, width - pad * 2, height - pad * 2, 10, 10);
+
+            g2.setColor(new Color(0xF5, 0xEE, 0xE4));
+            int bookW = Math.max(12, width - 14);
+            int bookH = Math.max(10, height - 16);
+            int bx = (width - bookW) / 2;
+            int by = (height - bookH) / 2;
+            g2.fillRoundRect(bx, by, bookW, bookH, 4, 4);
+            g2.setColor(new Color(0x3B, 0x23, 0x14));
+            g2.drawLine(width / 2, by, width / 2, by + bookH);
+
+            g2.dispose();
+            return new ImageIcon(canvas);
+        }
+
+        /**
+         * Returns a short readable label for an avatar specification.
+         */
+        public static String avatarDisplayLabel(String avatarSpec) {
+            if (avatarSpec == null || avatarSpec.isBlank()) return "CAT";
+            if (avatarSpec.startsWith("CUSTOM:")) return "PHOTO";
+            return avatarSpec.toUpperCase();
+        }
+
+        /**
+         * Encodes text fields in UTF-8 Base64 so single-line pipe-delimited frames never break.
+         */
+        public static String encodeField(String raw) {
+            if (raw == null) return "";
+            return Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+        }
+
+        /**
+         * Decodes a UTF-8 Base64 protocol field back into plain text.
+         */
+        public static String decodeField(String encoded) {
+            if (encoded == null || encoded.isEmpty()) return "";
+            return new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * Multi-client TCP server for a hosted StudyHive session.
+     * Tracks room start time, active peers, board history, replies, and question resolution state.
+     */
+    static class StudyServer extends Thread {
+
+        private final int port;
+        private final long sessionStartEpochSec;
+        private ServerSocket serverSocket;
+        private volatile boolean running = false;
+        private final java.util.function.Consumer<String> warningHandler;
+
+        private final List<ClientHandler> clients = Collections.synchronizedList(new ArrayList<>());
+        private final Map<String, StudyModels.BoardEntry> boardHistory =
+                Collections.synchronizedMap(new LinkedHashMap<>());
+
+        /**
+         * Constructs a StudyServer on the specified TCP port and records session start time.
+         */
+        public StudyServer(int port, java.util.function.Consumer<String> warningHandler) {
+            super("StudyHive-Server-" + port);
+            this.port = port;
+            this.warningHandler = warningHandler;
+            this.sessionStartEpochSec = System.currentTimeMillis() / 1000L;
+            setDaemon(true);
+        }
+
+        /**
+         * Returns elapsed session duration in seconds since the host created the room.
+         */
+        public long getElapsedSessionSeconds() {
+            return Math.max(0L, (System.currentTimeMillis() / 1000L) - sessionStartEpochSec);
+        }
+
+        /**
+         * Binds the port before the thread starts so the caller can report a failure.
+         */
+        public void open() throws IOException {
+            serverSocket = new ServerSocket(port);
+            running = true;
+        }
+
+        /**
+         * Accepts incoming peer connections until stopped.
+         */
+        @Override
+        public void run() {
+            try {
+                while (running) {
+                    Socket socket = serverSocket.accept();
+                    ClientHandler handler = new ClientHandler(socket);
+                    handler.start();
+                }
+            } catch (IOException ex) {
+                if (running) { // Not caused by stopServer()
+                    warningHandler.accept("The server stopped accepting connections: " + ex.getMessage());
+                }
+            }
+        }
+
+        /**
+         * Stops accepting connections, closes active client sockets, and releases the server port.
+         */
+        public void stopServer() {
+            running = false;
+            synchronized (clients) {
+                for (ClientHandler ch : new ArrayList<>(clients)) {
+                    ch.closeQuietly();
+                }
+                clients.clear();
+            }
+            try {
+                if (serverSocket != null && !serverSocket.isClosed()) {
+                    serverSocket.close();
+                }
+            } catch (IOException ex) {
+                warningHandler.accept("Could not close the server port: " + ex.getMessage());
+            }
+        }
+
+        /**
+         * Checks case-insensitively whether a nickname is already registered in the session.
+         */
+        private boolean isNicknameTaken(String nick) {
+            synchronized (clients) {
+                for (ClientHandler ch : clients) {
+                    if (ch.nickname != null && ch.nickname.equalsIgnoreCase(nick)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Sends a protocol line to every currently connected client.
+         */
+        private void broadcast(String frame) {
+            synchronized (clients) {
+                for (ClientHandler ch : new ArrayList<>(clients)) {
+                    ch.sendLine(frame);
+                }
+            }
+        }
+
+        /**
+         * Broadcasts the updated list of connected peer nicknames to all clients.
+         */
+        private void broadcastPeerList() {
+            List<String> names = new ArrayList<>();
+            synchronized (clients) {
+                for (ClientHandler ch : clients) {
+                    if (ch.nickname != null) {
+                        names.add(StudyModels.encodeField(ch.nickname));
+                    }
+                }
+            }
+            broadcast("PEERS|" + String.join(",", names));
+        }
+
+        /**
+         * Handles a single connected peer's handshake, incoming frames, and disconnect cleanup.
+         */
+        private class ClientHandler extends Thread {
+            private final Socket socket;
+            private BufferedReader in;
+            private PrintWriter out;
+            private String nickname;
+            private String avatar = "CAT";
+
+            /**
+             * Creates a daemon handler thread for a connected peer socket.
+             */
+            ClientHandler(Socket socket) {
+                super("StudyHive-ClientHandler");
+                this.socket = socket;
+                setDaemon(true);
+            }
+
+            /**
+             * Thread-safely writes a single protocol frame line to this client.
+             */
+            synchronized void sendLine(String line) {
+                if (out != null) {
+                    out.println(line);
+                    out.flush();
+                }
+            }
+
+            /**
+             * Closes the client socket without throwing.
+             */
+            void closeQuietly() {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+            }
+
+            /**
+             * Processes the JOIN handshake, syncs session history, and loops over client messages.
+             */
+            @Override
+            public void run() {
+                try {
+                    in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                    out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+
+                    String joinLine = in.readLine();
+                    if (joinLine == null || !joinLine.startsWith("JOIN|")) {
+                        closeQuietly();
+                        return;
+                    }
+
+                    String[] jp = joinLine.split("\\|", -1);
+                    String requestedNick = jp.length > 1 ? StudyModels.decodeField(jp[1]).trim() : "";
+                    String requestedAvatar = jp.length > 2 ? StudyModels.decodeField(jp[2]).trim() : "CAT";
+
+                    if (requestedNick.isEmpty()) {
+                        sendLine("ERROR|" + StudyModels.encodeField("Nickname cannot be blank."));
+                        closeQuietly();
+                        return;
+                    }
+
+                    synchronized (clients) {
+                        if (isNicknameTaken(requestedNick)) {
+                            sendLine("ERROR|" + StudyModels.encodeField("Nickname '" + requestedNick + "' is already in use."));
+                            closeQuietly();
+                            return;
+                        }
+                        this.nickname = requestedNick;
+                        this.avatar = requestedAvatar.isEmpty() ? "CAT" : requestedAvatar;
+                        clients.add(this);
+                    }
+
+                    // WELCOME|<nick>|<elapsedSessionSeconds>
+                    sendLine("WELCOME|" + StudyModels.encodeField(this.nickname) + "|" + getElapsedSessionSeconds());
+
+                    synchronized (boardHistory) {
+                        for (StudyModels.BoardEntry entry : boardHistory.values()) {
+                            sendLine(formatEntryFrame(entry));
+                            for (StudyModels.ResponseItem resp : entry.responses) {
+                                sendLine("REPLY|" + entry.id + "|"
+                                            + StudyModels.encodeField(resp.author) + "|"
+                                            + StudyModels.encodeField(resp.text) + "|"
+                                            + StudyModels.encodeField(resp.timestamp));
+                            }
+                        }
+                    }
+
+                    broadcastPeerList();
+                    broadcast("SYS|JOIN|" + StudyModels.encodeField(this.nickname + " joined the session."));
+
+                    String line;
+                    while ((line = in.readLine()) != null) {
+                        try {
+                            handleClientFrame(line);
+                        } catch (RuntimeException ex) {
+                            sendLine("SYS|ERROR|" + StudyModels.encodeField("The server could not process your last action."));
+                        }
+                    }
+                } catch (IOException | RuntimeException | OutOfMemoryError ex) {
+                    // A normal leave or server shutdown closes the socket first; only report real failures
+                    if (running && !socket.isClosed()) {
+                        warningHandler.accept("Connection problem with "
+                                + (nickname != null ? nickname : "a peer") + ": " + ex.getMessage());
+                    }
+                } finally {
+                    boolean removed;
+                    synchronized (clients) {
+                        removed = clients.remove(this);
+                    }
+                    if (removed && nickname != null) {
+                        broadcastPeerList();
+                        broadcast("SYS|LEAVE|" + StudyModels.encodeField(nickname + " left the session."));
+                    }
+                    closeQuietly();
+                }
+            }
+
+            /**
+             * Dispatches a decoded client protocol frame (CHAT, CMD, NOTE, QUESTION, MEDIA, REPLY, RESOLVE).
+             */
+            private void handleClientFrame(String line) {
+                String[] parts = line.split("\\|", -1);
+                if (parts.length == 0) return;
+
+                switch (parts[0]) {
+                    case "CHAT" -> {
+                        if (parts.length < 2) return;
+                        String msg = StudyModels.decodeField(parts[1]).trim();
+                        if (msg.isEmpty()) return;
+                        broadcast("CHAT|" + StudyModels.encodeField(nickname) + "|"
+                                    + StudyModels.encodeField(avatar) + "|"
+                                    + StudyModels.encodeField(StudyModels.nowTime()) + "|"
+                                    + StudyModels.encodeField(msg));
+                    }
+                    case "CMD" -> {
+                        if (parts.length < 2) return;
+                        String cmd = StudyModels.decodeField(parts[1]).trim();
+                        if (cmd.equalsIgnoreCase("/exit")) {
+                            closeQuietly();
+                        } else if (cmd.toLowerCase().startsWith("/name ")) {
+                            String newNick = cmd.substring(6).trim();
+                            if (newNick.isEmpty()) {
+                                sendLine("SYS|INFO|" + StudyModels.encodeField("New nickname cannot be blank."));
+                                return;
+                            }
+                            synchronized (clients) {
+                                if (isNicknameTaken(newNick)) {
+                                    sendLine("SYS|INFO|" + StudyModels.encodeField("Nickname '" + newNick + "' is already taken."));
+                                    return;
+                                }
+                                String oldNick = this.nickname;
+                                this.nickname = newNick;
+                                broadcastPeerList();
+                                broadcast("SYS|INFO|" + StudyModels.encodeField(oldNick + " changed nickname to " + newNick + "."));
+                            }
+                        } else {
+                            sendLine("SYS|INFO|" + StudyModels.encodeField("Unknown command. Use /name <newname>, /exit, or /help."));
+                        }
+                    }
+                    case "NOTE", "QUESTION" -> {
+                        if (parts.length < 2) return;
+                        String text = StudyModels.decodeField(parts[1]).trim();
+                        if (text.isEmpty()) return;
+                        StudyModels.EntryType type = parts[0].equals("NOTE")
+                                ? StudyModels.EntryType.NOTE : StudyModels.EntryType.QUESTION;
+                        String id = UUID.randomUUID().toString();
+                        StudyModels.BoardEntry entry = new StudyModels.BoardEntry(
+                                    id, type, nickname, text, "", "", StudyModels.nowTime(), false
+                        );
+                        boardHistory.put(id, entry);
+                        broadcast(formatEntryFrame(entry));
+                        String postedLabel = type == StudyModels.EntryType.NOTE
+                                ? nickname + " posted a Note"
+                                : nickname + " posted a Question";
+                        broadcast("SYS|POST|" + StudyModels.encodeField(postedLabel));
+                    }
+                    case "MEDIA" -> {
+                        if (parts.length < 5) return;
+                        StudyModels.EntryType type = parts[1].equals("IMAGE")
+                                ? StudyModels.EntryType.IMAGE : StudyModels.EntryType.FILE;
+                        String fileName = StudyModels.decodeField(parts[2]);
+                        String sizeLabel = StudyModels.decodeField(parts[3]);
+                        String payloadB64 = parts[4];
+                        String id = UUID.randomUUID().toString();
+                        StudyModels.BoardEntry entry = new StudyModels.BoardEntry(
+                                    id, type, nickname, sizeLabel, fileName, payloadB64, StudyModels.nowTime(), false
+                        );
+                        boardHistory.put(id, entry);
+                        broadcast(formatEntryFrame(entry));
+                    }
+                    case "REPLY" -> {
+                        if (parts.length < 3) return;
+                        String entryId = parts[1];
+                        String replyText = StudyModels.decodeField(parts[2]).trim();
+                        if (replyText.isEmpty()) return;
+                        StudyModels.BoardEntry target = boardHistory.get(entryId);
+                        if (target != null && target.type == StudyModels.EntryType.QUESTION) {
+                            String ts = StudyModels.nowTime();
+                            target.responses.add(new StudyModels.ResponseItem(nickname, replyText, ts));
+                            broadcast("REPLY|" + entryId + "|"
+                                        + StudyModels.encodeField(nickname) + "|"
+                                        + StudyModels.encodeField(replyText) + "|"
+                                        + StudyModels.encodeField(ts));
+                        }
+                    }
+                    case "RESOLVE" -> {
+                        if (parts.length < 3) return;
+                        String entryId = parts[1];
+                        boolean resolved = Boolean.parseBoolean(parts[2]);
+                        StudyModels.BoardEntry target = boardHistory.get(entryId);
+                        if (target != null && target.type == StudyModels.EntryType.QUESTION) {
+                            target.resolved = resolved;
+                            broadcast("RESOLVE|" + entryId + "|" + resolved);
+                        }
+                    }
+                }
+            }
+
+            /**
+             * Serializes a BoardEntry into a wire-safe ENTRY frame.
+             */
+            private String formatEntryFrame(StudyModels.BoardEntry e) {
+                return "ENTRY|" + e.id + "|" + e.type.name() + "|"
+                        + StudyModels.encodeField(e.author) + "|"
+                        + StudyModels.encodeField(e.content) + "|"
+                        + StudyModels.encodeField(e.fileName) + "|"
+                        + (e.base64Data != null ? e.base64Data : "") + "|"
+                        + StudyModels.encodeField(e.timestamp) + "|"
+                        + e.resolved;
+            }
+        }
+    }
+
+    /**
+     * TCP client for StudyHive that manages connection handshake, outgoing commands/entries,
+     * and a background reader thread dispatching events to the UI listener.
+     */
+    static class StudyClient {
+
+
+        private final String host;
+        private final int port;
+        private final String nickname;
+        private final String avatar;
+        private final HiveListener listener;
+
+        private Socket socket;
+        private BufferedReader in;
+        private PrintWriter out;
+        private volatile boolean connected = false;
+
+        /**
+         * Initializes a StudyClient with target server address, user profile, and event listener.
+         */
+        public StudyClient(String host, int port, String nickname, String avatar, HiveListener listener) {
+            this.host = host;
+            this.port = port;
+            this.nickname = nickname;
+            this.avatar = avatar;
+            this.listener = listener;
+        }
+
+        /**
+         * Connects to the server, completes the JOIN/WELCOME handshake, and starts the reader thread.
+         */
+        public void connect() throws IOException {
+            socket = new Socket();
+            socket.connect(new InetSocketAddress(host, port), 4000);
+            in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+
+            socket.setSoTimeout(5000); // Do not freeze if the other side never answers
+            sendRaw("JOIN|" + StudyModels.encodeField(nickname) + "|" + StudyModels.encodeField(avatar));
+
+            String response = in.readLine();
+            if (response == null) {
+                closeQuietly();
+                throw new IOException("Server closed connection during handshake.");
+            }
+            if (response.startsWith("ERROR|")) {
+                String errMsg = StudyModels.decodeField(response.substring("ERROR|".length()));
+                closeQuietly();
+                throw new IOException(errMsg);
+            }
+
+            long initialElapsed = 0L;
+            if (response.startsWith("WELCOME|")) {
+                String[] wp = response.split("\\|", -1);
+                if (wp.length >= 3) {
+                    try {
+                        initialElapsed = Long.parseLong(wp[2].trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            socket.setSoTimeout(0);
+            listener.onSessionSynced(initialElapsed);
+
+            connected = true;
+            Thread readerThread = new Thread(this::readLoop, "StudyHive-ClientReader");
+            readerThread.setDaemon(true);
+            readerThread.start();
+        }
+
+        /**
+         * Continuously reads incoming protocol lines from the socket until disconnected.
+         */
+        private void readLoop() {
+            try {
+                String line;
+                while (connected && (line = in.readLine()) != null) {
+                    try {
+                        dispatchFrame(line);
+                    } catch (RuntimeException ex) {
+                        listener.onSystemWarning("Received data that could not be read: " + ex.getMessage());
+                    }
+                }
+                if (connected) {
+                    connected = false;
+                    listener.onDisconnected("Server closed the session.");
+                }
+            } catch (IOException ex) {
+                if (connected) {
+                    connected = false;
+                    listener.onDisconnected("Lost connection to server.");
+                }
+            } catch (OutOfMemoryError ex) {
+                connected = false;
+                listener.onDisconnected("Received a file that was too large for this computer.");
+            }
+        }
+
+        /**
+         * Parses a single incoming protocol frame and invokes the matching listener callback.
+         */
+        private void dispatchFrame(String line) {
+            String[] parts = line.split("\\|", -1);
+            if (parts.length == 0) return;
+
+            switch (parts[0]) {
+                case "CHAT" -> {
+                    if (parts.length >= 5) {
+                        listener.onChatMessage(
+                                    StudyModels.decodeField(parts[1]),
+                            StudyModels.decodeField(parts[2]),
+                            StudyModels.decodeField(parts[4]),
+                            StudyModels.decodeField(parts[3])
+                        );
+                    }
+                }
+                case "ENTRY" -> {
+                    if (parts.length >= 9) {
+                        StudyModels.EntryType type = StudyModels.EntryType.valueOf(parts[2]);
+                        StudyModels.BoardEntry entry = new StudyModels.BoardEntry(
+                                    parts[1],
+                            type,
+                            StudyModels.decodeField(parts[3]),
+                            StudyModels.decodeField(parts[4]),
+                            StudyModels.decodeField(parts[5]),
+                            parts[6],
+                            StudyModels.decodeField(parts[7]),
+                            Boolean.parseBoolean(parts[8])
+                        );
+                        listener.onBoardEntryAdded(entry);
+                    }
+                }
+                case "REPLY" -> {
+                    if (parts.length >= 5) {
+                        listener.onBoardResponseAdded(
+                                    parts[1],
+                            new StudyModels.ResponseItem(
+                                        StudyModels.decodeField(parts[2]),
+                                StudyModels.decodeField(parts[3]),
+                                StudyModels.decodeField(parts[4])
+                            )
+                        );
+                    }
+                }
+                case "RESOLVE" -> {
+                    if (parts.length >= 3) {
+                        listener.onBoardEntryResolved(parts[1], Boolean.parseBoolean(parts[2]));
+                    }
+                }
+                case "PEERS" -> {
+                    List<String> peers = new ArrayList<>();
+                    if (parts.length >= 2 && !parts[1].isEmpty()) {
+                        for (String enc : parts[1].split(",")) {
+                            peers.add(StudyModels.decodeField(enc));
+                        }
+                    }
+                    listener.onOnlinePeersUpdated(peers);
+                }
+                case "SYS" -> {
+                    if (parts.length >= 3) {
+                        listener.onSystemNotice(parts[1], StudyModels.decodeField(parts[2]));
+                    } else if (parts.length >= 2) {
+                        listener.onSystemNotice("INFO", StudyModels.decodeField(parts[1]));
+                    }
+                }
+            }
+        }
+
+        /**
+         * Thread-safely sends a raw protocol line to the server.
+         */
+        private synchronized void sendRaw(String frame) {
+            if (out != null) {
+                out.println(frame);
+                out.flush();
+                // PrintWriter hides write errors, so check for them explicitly
+                if (out.checkError() && connected) {
+                    listener.onSystemWarning("Could not send. The connection may be lost.");
+                }
+            }
+        }
+
+        /**
+         * Sends a standard group chat message.
+         */
+        public void sendChat(String text) {
+            sendRaw("CHAT|" + StudyModels.encodeField(text));
+        }
+        /**
+         * Sends a slash command such as /name or /exit.
+         */
+        public void sendCommand(String cmd) {
+            sendRaw("CMD|" + StudyModels.encodeField(cmd));
+        }
+
+        /**
+         * Posts a study note to the synchronized board and stream.
+         */
+        public void sendNote(String text) {
+            sendRaw("NOTE|" + StudyModels.encodeField(text));
+        }
+
+        /**
+         * Posts a study question to the synchronized board and stream.
+         */
+        public void sendQuestion(String text) {
+            sendRaw("QUESTION|" + StudyModels.encodeField(text));
+        }
+
+        /**
+         * Uploads a Base64-encoded document/file attachment to the session.
+         */
+        public void sendFile(String fileName, String sizeLabel, String base64Data) {
+            sendRaw("MEDIA|FILE|" + StudyModels.encodeField(fileName) + "|"
+                        + StudyModels.encodeField(sizeLabel) + "|" + base64Data);
+        }
+
+        /**
+         * Uploads a Base64-encoded image attachment to the session.
+         */
+        public void sendImage(String fileName, String sizeLabel, String base64Data) {
+            sendRaw("MEDIA|IMAGE|" + StudyModels.encodeField(fileName) + "|"
+                        + StudyModels.encodeField(sizeLabel) + "|" + base64Data);
+        }
+
+        /**
+         * Submits a peer response to a specific question entry.
+         */
+        public void sendResponse(String entryId, String replyText) {
+            sendRaw("REPLY|" + entryId + "|" + StudyModels.encodeField(replyText));
+        }
+
+        /**
+         * Updates whether a question entry is resolved/marked right.
+         */
+        public void sendResolve(String entryId, boolean resolved) {
+            sendRaw("RESOLVE|" + entryId + "|" + resolved);
+        }
+
+        /**
+         * Marks the client disconnected and closes the socket quietly.
+         */
+        public void closeQuietly() {
+            connected = false;
+            try {
+                if (socket != null && !socket.isClosed()) {
+                    socket.close();
+                }
+            } catch (IOException ex) {
+                listener.onSystemWarning("Could not close the connection: " + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Shows JOptionPane warning dialogs safely from any thread.
+     */
+    static class Warn {
+
+        private static final java.util.Set<String> SHOWN =
+                java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        // [MODIFIABLE OK BUTTON COLOR] Dark espresso fill for the warning OK button.
+        private static final Color OK_FILL = new Color(0x3B, 0x23, 0x14);
+
+        /** Builds and shows one warning dialog with a dark OK button. */
+        private static void open(Component parent, String title, String message) {
+            JButton ok = new JButton("OK") {
+                @Override
+                protected void paintComponent(Graphics g) {
+                    // Painted by hand because the Windows theme ignores setBackground
+                    g.setColor(getModel().isPressed() ? Color.BLACK : OK_FILL);
+                    g.fillRect(0, 0, getWidth(), getHeight());
+                    super.paintComponent(g);
+                }
+            };
+            ok.setForeground(Color.WHITE);
+            ok.setFont(new Font("SansSerif", Font.BOLD, 13));
+            ok.setContentAreaFilled(false);
+            ok.setOpaque(false);
+            ok.setBorder(new EmptyBorder(6, 24, 6, 24));
+
+            JOptionPane pane = new JOptionPane(message, JOptionPane.WARNING_MESSAGE,
+                    JOptionPane.DEFAULT_OPTION, null, new Object[]{ok}, ok);
+            ok.addActionListener(e -> pane.setValue(ok));
+            JDialog box = pane.createDialog(parent, title);
+            box.getRootPane().setDefaultButton(ok); // Enter key presses OK
+            box.setVisible(true);
+            box.dispose();
+        }
+
+        static void show(Component parent, String title, String message) {
+            Runnable dialog = () -> open(parent, title, message);
+            if (SwingUtilities.isEventDispatchThread()) {
+                dialog.run();
+            } else {
+                SwingUtilities.invokeLater(dialog);
+            }
+        }
+
+        static void show(Component parent, String title, String message, Throwable ex) {
+            String detail = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            show(parent, title, message + "\nDetails: " + detail);
+        }
+
+        /** Shows a repeating problem only once. */
+        static void once(String key, String title, String message, Throwable ex) {
+            if (SHOWN.add(key)) {
+                show(null, title, message, ex);
+            }
+        }
+    }
+}
+
+/**
+ * Callbacks implemented by StudyHiveUI to receive server events.
+ */
+interface HiveListener {
+    void onSessionSynced(long initialSessionElapsedSeconds);
+    void onChatMessage(String sender, String avatar, String message, String timestamp);
+    void onBoardEntryAdded(StudyHiveUI.StudyModels.BoardEntry entry);
+    void onBoardResponseAdded(String entryId, StudyHiveUI.StudyModels.ResponseItem response);
+    void onBoardEntryResolved(String entryId, boolean resolved);
+    void onOnlinePeersUpdated(List<String> peers);
+    void onSystemNotice(String category, String notice);
+    void onDisconnected(String reason);
+    void onSystemWarning(String message);
 }
