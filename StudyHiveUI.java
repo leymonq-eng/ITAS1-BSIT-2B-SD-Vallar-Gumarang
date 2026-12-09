@@ -187,7 +187,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
     // Session & timer state
     private StudyServer embeddedServer;
     private StudyClient client;
-    private String currentNick = "Jade";
+    private String currentNick = "";
     private String currentAvatar = "CAT";
     private boolean isHosting = false;
     private String activeHostIp = "127.0.0.1";
@@ -282,6 +282,35 @@ public class StudyHiveUI extends JFrame implements HiveListener {
                         new LineBorder(OUTLINE_DARK, 1, false),
                 new EmptyBorder(6, 9, 6, 9)
         ));
+        return tf;
+    }
+
+    /**
+     * Creates an empty text field that shows faded guiding text until the user types.
+     */
+    private JTextField createGuidedTextField(String guide, int cols) {
+        JTextField tf = new JTextField("", cols) {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                if (!getText().isEmpty()) return;
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
+                        RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                g2.setColor(new Color(0x9A, 0x85, 0x74));
+                g2.setFont(getFont().deriveFont(Font.ITALIC));
+                int y = (getHeight() - g2.getFontMetrics().getHeight()) / 2 + g2.getFontMetrics().getAscent();
+                g2.drawString(guide, getInsets().left, y);
+                g2.dispose();
+            }
+        };
+        // Same look as the other themed fields
+        JTextField style = createVintageTextField("", cols);
+        tf.setBackground(style.getBackground());
+        tf.setForeground(style.getForeground());
+        tf.setCaretColor(style.getCaretColor());
+        tf.setFont(style.getFont());
+        tf.setBorder(style.getBorder());
         return tf;
     }
 
@@ -399,7 +428,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         fg.gridx = 0; fg.gridy = 0; fg.weightx = 0.32;
         joinForm.add(ipLbl, fg);
 
-        joinIpField = createVintageTextField(StudyModels.detectLocalIp(), 16);
+        joinIpField = createGuidedTextField("Enter host IP address", 16);
         fg.gridx = 1; fg.gridy = 0; fg.weightx = 0.68;
         joinForm.add(joinIpField, fg);
 
@@ -409,7 +438,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         fg.gridx = 0; fg.gridy = 1; fg.weightx = 0.32;
         joinForm.add(portLbl, fg);
 
-        joinPortField = createVintageTextField(String.valueOf(StudyModels.DEFAULT_PORT), 16);
+        joinPortField = createGuidedTextField("Enter server port", 16);
         fg.gridx = 1; fg.gridy = 1; fg.weightx = 0.68;
         joinForm.add(joinPortField, fg);
 
@@ -541,7 +570,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         nickLbl.setForeground(TEXT_ESPRESSO);
         nickLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        nicknameField = createVintageTextField(currentNick, 16);
+        nicknameField = createGuidedTextField("Enter your nickname", 16);
         nicknameField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
         nicknameField.setAlignmentX(Component.LEFT_ALIGNMENT);
 
@@ -566,7 +595,7 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         defPortLbl.setForeground(TEXT_ESPRESSO);
         defPortLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        defaultPortField = createVintageTextField(String.valueOf(StudyModels.DEFAULT_PORT), 16);
+        defaultPortField = createGuidedTextField("Port to host (e.g. 5000)", 16);
         defaultPortField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
         defaultPortField.setAlignmentX(Component.LEFT_ALIGNMENT);
 
@@ -882,10 +911,6 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         topFilter.setLayout(new BoxLayout(topFilter, BoxLayout.Y_AXIS));
         topFilter.setBackground(PANEL_MOCHA);
 
-        JLabel searchHeading = new JLabel("Search Chat Keywords", SwingConstants.CENTER);
-        searchHeading.setFont(new Font("SansSerif", Font.BOLD, 13));
-        searchHeading.setForeground(TEXT_ESPRESSO);
-        searchHeading.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         keywordSearchField = createVintageTextField("", 16);
         keywordSearchField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
@@ -915,8 +940,6 @@ public class StudyHiveUI extends JFrame implements HiveListener {
 
         filterRow.add(categoryFilterCombo, BorderLayout.CENTER);
         filterRow.add(clearFilterBtn, BorderLayout.EAST);
-        topFilter.add(searchHeading);
-        topFilter.add(Box.createVerticalStrut(6));
         topFilter.add(keywordSearchField);
         topFilter.add(Box.createVerticalStrut(6));
         topFilter.add(filterRow);
@@ -1025,12 +1048,8 @@ public class StudyHiveUI extends JFrame implements HiveListener {
         title.setFont(new Font("SansSerif", Font.BOLD, 14));
         title.setForeground(TEXT_ESPRESSO);
 
-        JButton helpBtn = createVintageButton("/help");
-        helpBtn.setBorder(new EmptyBorder(4, 10, 4, 10));
-        helpBtn.addActionListener(e -> appendCenteredNotice("Commands: /name <newname>, /help, /exit"));
 
         streamHeader.add(title, BorderLayout.WEST);
-        streamHeader.add(helpBtn, BorderLayout.EAST);
 
         htmlKit = new HTMLEditorKit();
         htmlDoc = new HTMLDocument();
