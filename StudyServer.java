@@ -336,9 +336,6 @@ public class StudyServer extends Thread {
             }
         }
 
-        /**
-         * Serializes a BoardEntry into a wire-safe ENTRY frame.
-         */
         private String formatEntryFrame(StudyModels.BoardEntry e) {
             return "ENTRY|" + e.id + "|" + e.type.name() + "|"
                     + StudyModels.encodeField(e.author) + "|"
